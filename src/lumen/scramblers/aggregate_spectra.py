@@ -107,3 +107,15 @@ def aggregate_spectra(
     )
 
   return sets
+
+
+if __name__ == '__main__':
+    file_path: os.PathLike = os.path.join( 
+                DATA,
+                "scrambled/pure/Primpke_FTIR_Microplastics_converted_scrambled_pure.csv"
+            )
+    
+    sets = aggregate_spectra(file_path, epsilon= 30., plot=True)
+    
+    
+    
