@@ -16,6 +16,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA                                    
 from torch.utils.data import DataLoader                                  
 from pathlib import Path
+from grouping import group_spectra, describe_groups, group_level_report, group_matrix
 
 # For the path, we go to the root of the current project and then to the data folder, where we have the data.csv file.
 ROOT = Path(__file__).resolve().parents[3]
@@ -63,6 +64,12 @@ def main():
     wn = df_clean.columns.astype(float).to_numpy()            # NEW: wavenumber axis
     n_compounds = len(pure)
 
+    grp_cfg = config.get('grouping', {})
+    if grp_cfg.get('enabled', False):
+        r = grp_cfg.get('min_correlation', 0.99)
+        groups = group_spectra(df_clean.values, min_correlation=r)
+        describe_groups(groups, labels)
+
     weights_pth = WEIGHTS_PATH / config['experiment'].get('weights_filename')
     weights_class = WEIGHTS_PATH / config['experiment'].get('weights_classifier')
     print(f"Weights will be saved at {weights_pth}")
@@ -86,9 +93,8 @@ def main():
         val_prop = config['training']['val_split']
         test_prop = 1 - train_prop - val_prop
         split_idx_train = int(train_prop * len(X))
-        split_idx_test = split_idx_train + int(test_prop*len(X))
-        split_idx_val = split_idx_test + int(val_prop * len(X))
-        train_idx, test_idx, val_idx = perm[:split_idx_train], perm[split_idx_train:split_idx_val], perm[split_idx_val:]
+        split_idx_val = split_idx_train + int(val_prop * len(X))
+        train_idx, val_idx, test_idx = perm[:split_idx_train], perm[split_idx_train:split_idx_val], perm[split_idx_val:]
         train_data, train_labels = X[train_idx], y[train_idx]
         test_data,  test_labels  = X[test_idx],  y[test_idx]
         val_data, val_labels = X[val_idx], y[val_idx]
@@ -156,28 +162,50 @@ def main():
             # 2) Mixtures -> scores on that basis, standardized (the uncentered basis gives scores of very
             #    different sizes: the first one is ~200x the 100th). Mean/std are saved with the weights.
             train_pca = project_on_basis(train_data, wn, Vt, basis_grid, pca_dim)
+            val_pca = project_on_basis(val_data, wn, Vt, basis_grid, pca_dim)
             test_pca = project_on_basis(test_data, wn, Vt, basis_grid, pca_dim)
             scaler_path = os.path.splitext(run_weights if train_model else weights_pth)[0] + "_scores_scaler.npz"
             if train_model:
                 np.savez(scaler_path, mean=train_pca.mean(0), std=train_pca.std(0) + 1e-8)
             sc = np.load(scaler_path)
             train_pca = ((train_pca - sc["mean"]) / sc["std"]).astype(np.float32)
+            val_pca = ((val_pca - sc["mean"]) / sc["std"]).astype(np.float32)
             test_pca = ((test_pca - sc["mean"]) / sc["std"]).astype(np.float32)
 
+            # Labels per group if grouping is enabled, otherwise one output per reference spectrum
+            G = group_matrix(groups) if grp_cfg.get('enabled', False) else np.eye(n_compounds)
+            train_labels_g = (train_labels @ G).astype(np.float32)
+            val_labels_g = (val_labels @ G).astype(np.float32)
+            test_labels_g = (test_labels @ G).astype(np.float32)
+
             # 3) MLP, trained and tested with the existing functions
-            model_PCA = MLP(input_dim=pca_dim, hidden_dim=hidden_dim, compounds=n_compounds, channels=1).to(device)
+            #model_PCA = MLP(input_dim=pca_dim, hidden_dim=hidden_dim, compounds=n_compounds, channels=1).to(device)
+            model_PCA = MLP(input_dim=pca_dim, hidden_dim=hidden_dim, compounds=G.shape[1], channels=1).to(device)
             detection_criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([float(config['training'].get('pos_weight', 1.0))]))
             concentration_criterion = nn.L1Loss()
             if train_model:
                 optimizer_mlp = torch.optim.Adam(model_PCA.parameters(), lr=float(lr))
                 scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer=optimizer_mlp, mode='min', factor=0.5, patience=5)
-                train_mlp(train_pca, train_labels, model_PCA, detection_criterion, concentration_criterion,
+                train_mlp(train_pca, train_labels_g, model_PCA, detection_criterion, concentration_criterion,
                           optimizer_mlp, num_epochs=num_epochs, scheduler=scheduler)
                 torch.save(model_PCA.state_dict(), run_weights)
-            test_mlp(test_pca, test_labels, model_PCA, weights_pth=run_weights if train_model else weights_pth,
-                     hidden_dim=hidden_dim, presence_threshold=config['model'].get('presence_threshold', 0.5),
-                     labels=labels)
-          
+            # 4) Presence threshold: chosen on the validation split (fewest missed + hallucinated components),
+            #    or taken from conf.yaml when there is no validation split (val_split: 0)
+            eval_weights = run_weights if train_model else weights_pth
+            threshold = config['model'].get('presence_threshold', 0.5)
+            if len(val_pca):
+                model_PCA.load_state_dict(torch.load(eval_weights, map_location=device))
+                model_PCA.eval()
+                with torch.no_grad():
+                    p_val = model_PCA(torch.tensor(val_pca, device=device))[0].cpu().numpy()
+                threshold = tune_threshold(p_val, val_labels_g, grid=np.linspace(0.05, 0.95, 91))
+                print(f"Presence threshold chosen on validation ({len(val_pca)} mixtures): {threshold:.2f}")
+            else:
+                print(f"No validation split (val_split: 0): presence threshold fixed at {threshold}")
+
+            # The model already predicts groups when grouping is enabled, so this report is per group
+            test_mlp(test_pca, test_labels_g, model_PCA, weights_pth=eval_weights,
+                     hidden_dim=hidden_dim, presence_threshold=threshold, labels=labels)
 
         case "pca_mlp":
             pca_dim = config['model'].get('pca_dim')
