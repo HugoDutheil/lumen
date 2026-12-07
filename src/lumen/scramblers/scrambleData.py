@@ -16,8 +16,9 @@ def scramble_spectrum(wn, absorbance, rng):
     """
     scrambles with a gaussian envelope the wave number and absorbance given using the rng seed
     """
+    
     scrambled_wn = rng.normal(loc=wn, scale=np.abs(wn) * WN_NOISE)
-    scrambled_abs = rng.normal(loc=absorbance, scale=np.abs(absorbance) * ABS_NOISE)
+    scrambled_abs = rng.normal(loc=absorbance, scale=np.abs(absorbance) * ABS_NOISE * 5000/ np.abs(wn)) # Divide the absorbance noise by wavenumer to scale with frequency: K ~ 1/lambda, lambda ~ c/f => K ~ f
 
     return scrambled_wn, scrambled_abs
 

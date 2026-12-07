@@ -14,27 +14,27 @@ def compare(file: os.PathLike, names: list[str]) -> None:
     for idx, entry in enumerate(entry_names):
         if entry in names:
             wn = pd.to_numeric(data.iloc[1:, 2 * idx], errors='coerce')
-            abs = pd.to_numeric(data.iloc[1:, 2 * idx + 1], errors='coerce')
-            absorbtions.append(abs[pd.notna(abs)].to_numpy())
+            absorb = pd.to_numeric(data.iloc[1:, 2 * idx + 1], errors='coerce')
+            absorbtions.append(absorb[pd.notna(absorb)].to_numpy())
             
             fig.add_trace(go.Scatter(
                 x=wn,
-                y=abs,
+                y=absorb,
                 mode='markers',
                 name=entry
             ))
 
     fig.update_layout(
-        xaxis_title="X Values",
-        yaxis_title="Y Values"
+        xaxis_title="Wave number [cm^-1]",
+        yaxis_title="Absorbance [a.u.]"
     )
     
-    print(L2(absorbtions[0], absorbtions[1]))
+#     print(L2(absorbtions[0], absorbtions[1]))
     
     fig.show()
 
 if __name__ == '__main__':
-    file_name = "Primpke_FTIR_Microplastics_converted.csv"
-    names = ["PP - Subway_Straw", "PP - White_Castle_Straw"]
+    file_name: os.PathLike = "Primpke_FTIR_Microplastics_converted.csv"
+    names = ["polyimide", "1_2_polybutadiene"]
 
     compare(file_name, names)
